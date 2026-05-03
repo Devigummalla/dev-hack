@@ -45,15 +45,19 @@ export default function UserProfile({ profile, setProfile }) {
       </div>
 
       {/* Favorite Player */}
-      <label>Favorite Player</label>
-      <select
+      <label>Favorite Player (select or type your own)</label>
+      <input
+        type="text"
+        list="playerList"
         value={profile.favorite_player}
         onChange={e => setProfile(prev => ({ ...prev, favorite_player: e.target.value }))}
-      >
+        placeholder="Select or enter player name"
+      />
+      <datalist id="playerList">
         {PLAYERS[profile.favorite_team]?.map(p => (
-          <option key={p} value={p}>{p}</option>
+          <option key={p} value={p} />
         ))}
-      </select>
+      </datalist>
 
       {/* Explanation Style */}
       <label>Explanation Style</label>

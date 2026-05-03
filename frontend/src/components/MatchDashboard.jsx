@@ -41,43 +41,162 @@ function calcCRR(score, overs) {
   return (score / (totalBalls / 6)).toFixed(2)
 }
 
+function normalizeMatchState(state) {
+  return {
+    batting_team: state.batting_team,
+    bowling_team: state.bowling_team,
+    current_score: state.current_score,
+    wickets: state.wickets,
+    overs: state.overs,
+    target: state.target,
+    last_ball: state.last_ball || null,
+    striker: state.striker || '',
+    non_striker: state.non_striker || '',
+    bowler: state.bowler || '',
+  }
+}
+
+function getBallNote(ball) {
+  if (ball === '6') return 'Huge six! Momentum swings big.'
+  if (ball === '4') return 'Boundary taken. Good intent.'
+  if (ball === 'W') return 'Wicket falls — batting side under pressure.'
+  if (ball === '0') return 'Dot ball. Pressure builds on the chase.'
+  return 'Single rotated to keep the strike moving.'
+}
+
+function getStrategyText(state) {
+  if (!state.target) {
+    return 'First innings: build a strong foundation with low risk and steady scoring.'
+  }
+
+  const needed = state.target - state.current_score
+  const rrr = calcRRR(state.target, state.current_score, state.overs)
+  const wickets = state.wickets
+
+  if (needed <= 0) {
+    return 'Target reached — finish the chase smartly and preserve wickets.'
+  }
+
+  if (wickets >= 8) {
+    return 'Wicket danger. Prioritize singles and wait for a loose ball before attacking.'
+  }
+
+  if (rrr > 10) {
+    return 'Aggressive chase required. Look for boundaries but avoid risky dismissals.'
+  }
+
+  if (rrr > 8) {
+    return 'Good position. Keep the scoreboard moving with twos and occasional boundaries.'
+  }
+
+  return 'Comfortable chase. Rotate strike, reduce dot balls, and control the middle overs.'
+}
+
+function getHighlightText(state) {
+  if (!state.target) {
+    return 'Live highlight: building an innings before the big chase.'
+  }
+
+  const needed = state.target - state.current_score
+  const rrr = calcRRR(state.target, state.current_score, state.overs)
+
+  if (needed <= 0) {
+    return 'Live highlight: the chase is complete. Great execution!'
+  }
+
+  if (rrr > 12) {
+    return 'Live highlight: steep run rate — this is a high-pressure finish.'
+  }
+
+  if (rrr > 9) {
+    return 'Live highlight: chase is challenging but within reach if the partnership lasts.'
+  }
+
+  return 'Live highlight: well-paced chase with control in the middle overs.'
+}
+
 export default function MatchDashboard({ matchState, setMatchState }) {
   const [editMode, setEditMode] = useState(true)
   const [liveMatches, setLiveMatches] = useState([])
   const [selectedMatchId, setSelectedMatchId] = useState('')
   const [liveLoading, setLiveLoading] = useState(false)
   const [liveError, setLiveError] = useState('')
+  const [autoRefresh, setAutoRefresh] = useState(true)
+  const [lastRefreshed, setLastRefreshed] = useState(null)
+  const [simState, setSimState] = useState(() => normalizeMatchState(matchState))
+  const [ballHistory, setBallHistory] = useState([])
 
   useEffect(() => {
     if (!selectedMatchId) return
     setLiveError('')
   }, [selectedMatchId])
 
+  useEffect(() => {
+    setSimState(normalizeMatchState(matchState))
+    setBallHistory([])
+  }, [
+    matchState.batting_team,
+    matchState.bowling_team,
+    matchState.current_score,
+    matchState.wickets,
+    matchState.overs,
+    matchState.target,
+    matchState.striker,
+    matchState.non_striker,
+    matchState.bowler,
+  ])
+
+  useEffect(() => {
+    if (!selectedMatchId || !autoRefresh) return
+    const interval = setInterval(() => loadMatchState(selectedMatchId, true), 30000)
+    return () => clearInterval(interval)
+  }, [selectedMatchId, autoRefresh])
+
   const fetchLiveMatches = async () => {
     setLiveLoading(true)
     setLiveError('')
 
     try {
-      const res = await fetch('http://localhost:8000/api/matches')
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 10000) // 10 second timeout
+
+      const res = await fetch('http://localhost:8000/api/matches', {
+        signal: controller.signal
+      })
+      clearTimeout(timeoutId)
+
       const data = await res.json()
       if (data.error) {
         throw new Error(data.error)
       }
       setLiveMatches(data.matches || [])
     } catch (err) {
-      setLiveError(err.message || 'Unable to load live matches.')
+      if (err.name === 'AbortError') {
+        setLiveError('Request timed out. Please try again.')
+      } else {
+        setLiveError(err.message || 'Unable to load live matches.')
+      }
     } finally {
       setLiveLoading(false)
     }
   }
 
-  const loadMatchState = async (matchId) => {
+  const loadMatchState = async (matchId, silent = false) => {
     if (!matchId) return
-    setLiveLoading(true)
-    setLiveError('')
+    if (!silent) {
+      setLiveLoading(true)
+      setLiveError('')
+    }
 
     try {
-      const res = await fetch(`http://localhost:8000/api/match/${matchId}`)
+      const controller = new AbortController()
+      const timeoutId = setTimeout(() => controller.abort(), 10000)
+
+      const res = await fetch(`http://localhost:8000/api/match/${matchId}`, {
+        signal: controller.signal
+      })
+      clearTimeout(timeoutId)
+
       const data = await res.json()
       if (data.error) {
         throw new Error(data.error)
@@ -96,10 +215,22 @@ export default function MatchDashboard({ matchState, setMatchState }) {
         non_striker: data.non_striker,
         bowler: data.bowler,
       })
+      setLastRefreshed(new Date())
+      if (!silent) {
+        setEditMode(false)
+      }
     } catch (err) {
-      setLiveError(err.message || 'Unable to load match state.')
+      if (!silent) {
+        if (err.name === 'AbortError') {
+          setLiveError('Request timed out. Please try again.')
+        } else {
+          setLiveError(err.message || 'Unable to load match state.')
+        }
+      }
     } finally {
-      setLiveLoading(false)
+      if (!silent) {
+        setLiveLoading(false)
+      }
     }
   }
 
@@ -145,7 +276,7 @@ export default function MatchDashboard({ matchState, setMatchState }) {
     setEditMode(false)
   }
 
-  // Simulate next ball
+  // Simulate next ball using a separate simulated state
   const simulateBall = () => {
     const outcomes = ['0','1','1','1','2','4','6','W']
     const weights  = [0.35,0.30,0.05,0.05,0.05,0.10,0.05,0.05]
@@ -154,24 +285,46 @@ export default function MatchDashboard({ matchState, setMatchState }) {
       cum += weights[i]
       if (r < cum) { result = outcomes[i]; break }
     }
-    setMatchState(prev => {
-      const oi = Math.floor(prev.overs)
-      const bf = Math.round((prev.overs - oi) * 10)
-      let nb = bf + 1, noi = oi
-      if (nb >= 6) { nb = 0; noi += 1 }
-      return {
-        ...prev,
-        current_score: result !== 'W' ? prev.current_score + parseInt(result) : prev.current_score,
-        wickets: result === 'W' ? Math.min(prev.wickets + 1, 10) : prev.wickets,
-        overs: parseFloat(`${noi}.${nb}`),
-        last_ball: result,
-      }
-    })
+
+    const oi = Math.floor(simState.overs)
+    const bf = Math.round((simState.overs - oi) * 10)
+    let nb = bf + 1, noi = oi
+    if (nb >= 6) { nb = 0; noi += 1 }
+
+    const nextScore = result !== 'W' ? simState.current_score + Number(result) : simState.current_score
+    const nextWickets = result === 'W' ? Math.min(simState.wickets + 1, 10) : simState.wickets
+    const nextOvers = parseFloat(`${noi}.${nb}`)
+    const nextSimState = {
+      ...simState,
+      current_score: nextScore,
+      wickets: nextWickets,
+      overs: nextOvers,
+      last_ball: result,
+    }
+
+    setSimState(nextSimState)
+    setBallHistory(prev => [
+      {
+        ball: result,
+        description: getBallNote(result),
+        score: nextScore,
+        wickets: nextWickets,
+        overs: nextOvers.toFixed(1),
+      },
+      ...prev,
+    ])
   }
 
-  const rrr = calcRRR(matchState.target, matchState.current_score, matchState.overs)
-  const crr = calcCRR(matchState.current_score, matchState.overs)
-  const needed = matchState.target ? matchState.target - matchState.current_score : null
+  const liveRrr = calcRRR(matchState.target, matchState.current_score, matchState.overs)
+  const liveCrr = calcCRR(matchState.current_score, matchState.overs)
+  const liveNeeded = matchState.target ? matchState.target - matchState.current_score : null
+  const simRrr = calcRRR(simState.target, simState.current_score, simState.overs)
+  const simCrr = calcCRR(simState.current_score, simState.overs)
+  const simNeeded = simState.target ? simState.target - simState.current_score : null
+  const liveStrategy = getStrategyText(matchState)
+  const simStrategy = getStrategyText(simState)
+  const liveHighlight = getHighlightText(matchState)
+  const simHighlight = getHighlightText(simState)
 
   return (
     <div>
@@ -197,6 +350,24 @@ export default function MatchDashboard({ matchState, setMatchState }) {
           >
             {liveLoading ? 'Refreshing…' : 'Load Live Matches'}
           </button>
+          <button
+            className="btn btn-ghost"
+            onClick={() => loadMatchState(selectedMatchId)}
+            disabled={!selectedMatchId || liveLoading}
+          >
+            Refresh Live Score
+          </button>
+          <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', color: 'var(--text-secondary)' }}>
+            <input
+              type="checkbox"
+              checked={autoRefresh}
+              onChange={e => setAutoRefresh(e.target.checked)}
+            />
+            Auto refresh 30s
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
           <select
             value={selectedMatchId}
             onChange={(e) => loadMatchState(e.target.value)}
@@ -210,7 +381,11 @@ export default function MatchDashboard({ matchState, setMatchState }) {
               </option>
             ))}
           </select>
+          <div style={{ minWidth: '180px', fontSize: '0.85rem', color: 'var(--text-secondary)', alignSelf: 'center' }}>
+            {lastRefreshed ? `Last refresh: ${new Date(lastRefreshed).toLocaleTimeString()}` : 'Live score not loaded yet'}
+          </div>
         </div>
+
         {liveError && (
           <div className="feedback-box feedback-miss" style={{ marginBottom: '0.75rem' }}>
             {liveError}
@@ -374,14 +549,12 @@ export default function MatchDashboard({ matchState, setMatchState }) {
               <span style={{ opacity: 0.45, fontWeight: 400 }}>/{matchState.wickets}</span>
             </div>
             <div className="score-label">
-              {matchState.overs} overs
-              {matchState.target && ` · Need ${needed} off ${
-                (() => {
-                  const oi = Math.floor(matchState.overs)
-                  const bf = Math.round((matchState.overs - oi) * 10)
-                  return 120 - (oi * 6 + bf)
-                })()
-              } balls`}
+              {matchState.overs.toFixed(1)} overs
+              {matchState.target && ` · Need ${liveNeeded} off ${(() => {
+                const oi = Math.floor(matchState.overs)
+                const bf = Math.round((matchState.overs - oi) * 10)
+                return 120 - (oi * 6 + bf)
+              })()} balls`}
             </div>
           </div>
 
@@ -389,22 +562,22 @@ export default function MatchDashboard({ matchState, setMatchState }) {
           <div className="stat-row">
             <div className="stat-box">
               <div className="stat-box-label">CRR</div>
-              <div className="stat-box-value">{crr}</div>
+              <div className="stat-box-value">{liveCrr}</div>
             </div>
-            {rrr ? (
+            {liveRrr ? (
               <div className="stat-box">
                 <div className="stat-box-label">RRR</div>
                 <div
                   className="stat-box-value"
                   style={{
-                    color: parseFloat(rrr) > 12
+                    color: parseFloat(liveRrr) > 12
                       ? 'var(--danger)'
-                      : parseFloat(rrr) > 9
+                      : parseFloat(liveRrr) > 9
                       ? 'var(--warn)'
                       : 'var(--success)'
                   }}
                 >
-                  {rrr}
+                  {liveRrr}
                 </div>
               </div>
             ) : (
@@ -414,6 +587,17 @@ export default function MatchDashboard({ matchState, setMatchState }) {
               </div>
             )}
           </div>
+
+          <div className="feedback-box feedback-win" style={{ margin: '1rem 0' }}>
+            {liveHighlight}
+          </div>
+
+          <div className="card-title" style={{ marginBottom: '0.75rem' }}>
+            <span className="icon">🧠</span> Strategy
+          </div>
+          <p style={{ marginBottom: '1rem', lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+            {liveStrategy}
+          </p>
 
           {/* On-field */}
           <div className="flex-between" style={{ marginBottom: '1rem' }}>
@@ -433,6 +617,95 @@ export default function MatchDashboard({ matchState, setMatchState }) {
           </button>
         </>
       )}
+
+      <div>
+        <div className="card-title" style={{ marginBottom: '1rem' }}>
+          <span className="icon">⚡</span> Simulation Panel
+        </div>
+
+        <div className="score-main">
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '4px' }}>
+            Simulated {simState.batting_team} innings
+          </div>
+          <div className="score-value">
+            {simState.current_score}
+            <span style={{ opacity: 0.45, fontWeight: 400 }}>/{simState.wickets}</span>
+          </div>
+          <div className="score-label">
+            {simState.overs.toFixed(1)} overs
+            {simState.target && ` · Need ${simNeeded} off ${(() => {
+              const oi = Math.floor(simState.overs)
+              const bf = Math.round((simState.overs - oi) * 10)
+              return 120 - (oi * 6 + bf)
+            })()} balls`}
+          </div>
+        </div>
+
+        <div className="stat-row">
+          <div className="stat-box">
+            <div className="stat-box-label">CRR</div>
+            <div className="stat-box-value">{simCrr}</div>
+          </div>
+          {simRrr ? (
+            <div className="stat-box">
+              <div className="stat-box-label">RRR</div>
+              <div
+                className="stat-box-value"
+                style={{
+                  color: parseFloat(simRrr) > 12
+                    ? 'var(--danger)'
+                    : parseFloat(simRrr) > 9
+                    ? 'var(--warn)'
+                    : 'var(--success)'
+                }}
+              >
+                {simRrr}
+              </div>
+            </div>
+          ) : (
+            <div className="stat-box">
+              <div className="stat-box-label">Target</div>
+              <div className="stat-box-value">—</div>
+            </div>
+          )}
+        </div>
+
+        <div className="feedback-box feedback-win" style={{ margin: '1rem 0' }}>
+          {simHighlight}
+        </div>
+
+        <button className="btn btn-primary btn-full" onClick={simulateBall} style={{ marginBottom: '1rem' }}>
+          ▶ Simulate Next Ball
+        </button>
+
+        <div className="card-title" style={{ marginBottom: '0.75rem' }}>
+          <span className="icon">🎯</span> Simulation Strategy
+        </div>
+        <p style={{ marginBottom: '1rem', lineHeight: 1.6, color: 'var(--text-secondary)' }}>
+          {simStrategy}
+        </p>
+
+        <div className="card-title" style={{ marginBottom: '0.75rem' }}>
+          <span className="icon">🧾</span> Ball-by-ball history
+        </div>
+        {ballHistory.length === 0 ? (
+          <p className="text-sm text-muted">Simulate a ball to build the list.</p>
+        ) : (
+          <div className="ball-history-list">
+            {ballHistory.map((ball, index) => (
+              <div key={`${ball.ball}-${index}`} className="ball-history-item" style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', padding: '0.8rem', borderRadius: '12px', background: 'rgba(255,255,255,0.05)', marginBottom: '0.6rem' }}>
+                <span className={`ball-tag ${getBallClass(ball.ball)}`} style={{ width: '42px', height: '42px', display: 'grid', placeItems: 'center', borderRadius: '50%', fontWeight: 700, background: '#f4f4f4', color: '#111' }}>{ball.ball}</span>
+                <div>
+                  <div style={{ fontWeight: 600 }}>{ball.description}</div>
+                  <div className="text-sm text-muted">
+                    Score: {ball.score}/{ball.wickets} · {ball.overs} overs
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   )
 }
